@@ -55,11 +55,15 @@ func (a *autoMode) onTunnelConnected(mcpURL string) {
   连接地址（含密钥，别发给任何人）：
   %s
 
-  接下来只做一步：
+  接下来按这个顺序点（页面上没有「MCP 连接」字样，别找它）：
   1. 浏览器已打开 Gemini 网页版（没打开就自己进 gemini.google.com）
-  2. 点「更多」→「自定义 MCP 连接」
-  3. 粘贴刚才复制的地址，保存
-  4. 回到对话 @ 这个连接器，就能让 Gemini 操作这台电脑了
+  2. 点顶部「关联应用」标签
+     （或浏览器地址栏直接输入 gemini.google.com/customize/connectors）
+  3. 点页面右上角的「+」按钮（创建自定义应用）
+  4. 弹窗里「名称」随便填，比如 GeminiBridge
+  5. 「MCP 服务器网址」一栏粘贴刚才复制的地址（Ctrl+V）
+  6. 点「连接」
+  7. 回到对话 @ 这个应用，就能让 Gemini 操作这台电脑了
 
   安全提醒：
   - 这等于把本地操作权限交给网页端 AI，只在自己电脑上用。
