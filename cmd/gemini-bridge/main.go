@@ -65,6 +65,8 @@ Options:
   --show-task-windows         Show windows spawned during tasks on Windows (run on interactive desktop)
   --open-admin                Open browser management console (/admin) on startup (default: enabled)
   --no-open                   Do not automatically open browser on startup
+  --auto                      小白一键模式：自动开 QuickTunnel、复制连接地址到剪贴板、打开 Gemini 网页版（无参数双击启动时默认开启）
+  --no-auto                   关闭一键模式（无参数启动也不自动开隧道/复制/开页）
   --cf-token TOKEN            Cloudflare Tunnel token
   --cf-hostname HOST          Cloudflare custom hostname
   --frp-server HOST           Custom FRP server host
@@ -163,6 +165,8 @@ func main() {
 	debugFlag := fs.Bool("debug", false, "")
 	openAdmin := fs.Bool("open-admin", false, "")
 	noOpen := fs.Bool("no-open", false, "")
+	autoFlag := fs.Bool("auto", false, "")
+	noAutoFlag := fs.Bool("no-auto", false, "")
 	cfToken := fs.String("cf-token", "", "")
 	cfHost := fs.String("cf-hostname", "", "")
 	frpServer := fs.String("frp-server", "", "")
@@ -309,6 +313,19 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Error: conflicting options --daemon and --foreground")
 		os.Exit(2)
 	}
+	if *autoFlag && *noAutoFlag {
+		fmt.Fprintln(os.Stderr, "Error: conflicting options --auto and --no-auto")
+		os.Exit(2)
+	}
+	// 小白一键模式：无参数双击启动默认开启，或显式 --auto；
+	// --no-auto / --local-only / --tunnel local / --no-open / --daemon / --hide-window 时关闭。
+	autoEnabled := (*autoFlag || len(args) == 0) && !*noAutoFlag && !*localOnly &&
+		*tunnelMode != "local" && !*noOpen && !*daemonFlag && !*hideWindowFlag &&
+		(cmd == "start" || cmd == "tray")
+	var auto *autoMode
+	if autoEnabled {
+		auto = &autoMode{}
+	}
 	if *readOnly && *fullControl {
 		fmt.Fprintln(os.Stderr, "Error: conflicting options --read-only and --full-control")
 		os.Exit(2)
@@ -392,6 +409,11 @@ func main() {
 	} else if *tunnelMode != "" {
 		overrides["CONNECTION_MODE"] = "tunnel"
 		overrides["TUNNEL_MODE"] = *tunnelMode
+	} else if autoEnabled {
+		// 一键模式走 auto 隧道：Cloudflare QuickTunnel 优先，失败自动换
+		// tunnl.gg / localhost.run 兜底（均为免账号临时隧道、强制密钥不变）。
+		overrides["CONNECTION_MODE"] = "tunnel"
+		overrides["TUNNEL_MODE"] = "auto"
 	}
 	if *localHTTPS || (strings.TrimSpace(*tlsCert) != "" && strings.TrimSpace(*tlsKey) != "") {
 		overrides["LOCAL_HTTPS"] = "1"
@@ -544,8 +566,13 @@ func main() {
 			SecretKey:    cs.SecretKey,
 			PublicMcpURL: cs.PublicMcpURL,
 			AdminURL:     adminURL,
-			TunnelMode:   func() string { if cs.ConnectionMode == "local" { return "local" }; return cs.TunnelMode }(),
-			StartedAt:    time.Now().UTC().Format(time.RFC3339),
+			TunnelMode: func() string {
+				if cs.ConnectionMode == "local" {
+					return "local"
+				}
+				return cs.TunnelMode
+			}(),
+			StartedAt: time.Now().UTC().Format(time.RFC3339),
 		})
 	}
 	printBanner := func() {
@@ -580,13 +607,20 @@ func main() {
 		core.SetConsoleWindowVisible(false)
 	}
 
-	shouldOpen := *openAdmin || (st.AutoOpenBrowser && !*noOpen && !core.IsAndroidRuntime())
-	srv.Tunnel.SetOnStateChange(func(_ core.TunnelSnapshot) {
+	// 一键模式不自动开控制台（免得小白对着两个标签页发懵），隧道连上后改开 Gemini 页。
+	shouldOpen := !autoEnabled && (*openAdmin || (st.AutoOpenBrowser && !*noOpen && !core.IsAndroidRuntime()))
+	srv.Tunnel.SetOnStateChange(func(snap core.TunnelSnapshot) {
 		writeRuntime()
+		if auto != nil && snap.Status == "connected" && snap.PublicMcpURL != "" {
+			auto.onTunnelConnected(appendSecretKey(snap.PublicMcpURL, cfg.State().SecretKey))
+		}
 	})
 	onServerReady := func(_ string) {
 		writeRuntime()
 		printBanner()
+		if auto != nil {
+			auto.printStarting()
+		}
 		if shouldOpen {
 			tray.MarkAdminOpened()
 			go func() {
@@ -638,6 +672,9 @@ func main() {
 				if err != nil {
 					if ctx.Err() == nil {
 						fmt.Fprintf(os.Stderr, "[local-mcp-go] Tunnel (%s) warning: %v (continuing locally)\n", tMode, err)
+						if auto != nil {
+							auto.onTunnelFailed(adminURL, err)
+						}
 					}
 					return
 				}
@@ -715,9 +752,9 @@ func main() {
 				childArgs = append(childArgs, "--foreground")
 			}
 			if *debugFlag {
-		overrides["LOCAL_MCP_DEBUG"] = "1"
-	}
-	if *hideWindowFlag {
+				overrides["LOCAL_MCP_DEBUG"] = "1"
+			}
+			if *hideWindowFlag {
 				childArgs = append(childArgs, "--hide-window")
 			}
 			if prof != "" {
